@@ -624,6 +624,30 @@ class Database:
         conn.commit()
         conn.close()
 
+    def reset_active_members(self):
+        """
+        Clear every row from active_members. Per the Aug 2026 Kiosk
+        Integration Spec ("Auto-Logout at 11:59 PM"): Login's kiosk logs
+        out everyone still checked in at 11:59 PM on its own side, and
+        sends NO message for that event -- "The Machine Access server
+        handles its own midnight active_members reset independently."
+        Without this, a member still checked in at midnight would keep
+        their active_members row (and therefore stay authorized to use
+        machines -- see is_authorized()'s docstring: presence here is
+        "the sole runtime gate for machine access") indefinitely, since
+        nothing would ever delete it. Called once a day by
+        daily_tasks_loop at ACTIVE_RESET_TIME. Returns the number of rows
+        cleared.
+        """
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('SELECT COUNT(*) FROM active_members')
+        n = cursor.fetchone()[0]
+        cursor.execute('DELETE FROM active_members')
+        conn.commit()
+        conn.close()
+        return n
+
     def get_active_member(self, member_id):
         """Return (member_id, first_name, last_name, login_time, permissions)
         for a currently signed-in member, or None if they're not signed in."""
@@ -1203,13 +1227,15 @@ def _handle_signal(signum, frame):
     _shutdown.set()
 
 
-# ── Daily maintenance: log backup (2:00) and NTP time sync (4:00) ─────────────
+# ── Daily maintenance: active_members reset (23:59), log backup (2:00) and
+#    NTP time sync (4:00) ────────────────────────────────────────────────────
 #
 # One background thread (daily_tasks_loop) wakes every ~20 s and runs each job
 # once per calendar day at its scheduled local time. Times are easy to change
 # here. On startup it also back-fills yesterday's log file if it is missing
 # (e.g. the Pi was powered off at 2:00 AM).
 
+ACTIVE_RESET_TIME = (23, 59)          # matches the kiosk's own auto-logout time
 LOG_BACKUP_DIR    = os.path.join(BASE_DIR, 'data', 'logs')   # also used by app.py
 LOG_BACKUP_TIME   = (2, 0)            # (hour, minute) local time
 NTP_SYNC_TIME     = (4, 0)
@@ -1268,6 +1294,17 @@ def dump_day_log(day):
         w.writerows(out_rows)
     os.replace(tmp, path)           # atomic: never leaves a half-written file
     return path, len(out_rows)
+
+
+def job_active_members_reset(database):
+    """Mirror the kiosk's silent 11:59 PM auto-logout on our side (see
+    reset_active_members() for why this is needed)."""
+    try:
+        n = database.reset_active_members()
+        logger.info(f"[ACTIVE-RESET] cleared {n} active_members row(s) "
+                    f"(kiosk auto-logout at 11:59 PM)")
+    except Exception as e:
+        logger.error(f"[ACTIVE-RESET] failed: {e}")
 
 
 def job_log_backup():
@@ -1331,8 +1368,10 @@ def job_ntp_sync():
                        f"(run as root, or allow passwordless 'sudo /bin/date')")
 
 
-def daily_tasks_loop():
-    jobs = [("log-backup", LOG_BACKUP_TIME, job_log_backup),
+def daily_tasks_loop(database):
+    jobs = [("active-members-reset", ACTIVE_RESET_TIME,
+             lambda: job_active_members_reset(database)),
+            ("log-backup", LOG_BACKUP_TIME, job_log_backup),
             ("ntp-sync",   NTP_SYNC_TIME,   job_ntp_sync)]
     last_run = {}
 
@@ -1369,7 +1408,8 @@ def main():
     server_thread = threading.Thread(target=server.start, daemon=True)
     login_thread.start()
     server_thread.start()
-    threading.Thread(target=daily_tasks_loop, daemon=True, name="daily-tasks").start()
+    threading.Thread(target=daily_tasks_loop, args=(server.database,),
+                      daemon=True, name="daily-tasks").start()
 
     # Give both listeners a moment to bind before declaring health.
     time.sleep(1.0)
