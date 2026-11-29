@@ -511,6 +511,33 @@ def _fmt_login_time(ts):
         return ts or "?"
 
 
+def _active_display_name(member_id, snapshot_first, snapshot_last):
+    """
+    Name to show for a signed-in member on the Active page.
+
+    active_members.first_name/last_name are whatever Login's kiosk put in
+    its LOGIN message, snapshotted once at sign-in -- same idea as the
+    permissions string there (see member_permissions()'s docstring: "read
+    once at login time and snapshotted into the row"). If the kiosk sends a
+    placeholder instead of a real name, or an admin corrects the name in
+    users.json after the member already signed in, the snapshot shows the
+    stale/placeholder value until the member logs out and back in.
+
+    So, same as permissions get a live re-check against the member file on
+    every authorization decision (is_authorized()), prefer the current
+    name on file in users.json here too, and only fall back to the kiosk's
+    snapshot if there is no user record yet (brand new member, not added
+    to users.json until this login).
+    """
+    user = _find_user(str(member_id))
+    if user:
+        name = f"{user.get('first_name','')} {user.get('last_name','')}".strip()
+        if name:
+            return name
+    name = f"{snapshot_last} {snapshot_first}".strip()
+    return name or f"Member {member_id}"
+
+
 @app.route("/active")
 @login_required
 def active():
@@ -518,7 +545,7 @@ def active():
     members  = get_active_members()
     if members:
         rows = "".join(
-            f"<tr><td>{last_name} {first_name} "
+            f"<tr><td>{_active_display_name(member_id, first_name, last_name)} "
             f"<span style='color:var(--muted);font-size:.75rem'>({member_id})</span></td>"
             f"<td>{_fmt_login_time(login_time)}</td>"
             f"<td>{', '.join(_permitted_machine_names(permissions, machines)) or chr(8212)}</td></tr>"
