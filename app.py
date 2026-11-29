@@ -430,6 +430,66 @@ def get_active_members():
         return []
 
 
+# EventType / AuthStatus labels — must match BinaryMessage's constants in
+# master_server.py (the client-to-server message format comment at the top
+# of that file documents the byte layout these came from).
+_RAW_EVENT_LABELS = {0: "INSERT", 1: "REMOVE", 2: "OVERRIDE", 3: "FAULT"}
+_RAW_AUTH_LABELS  = {0: "AUTHORIZED", 1: "NOT_AUTHORIZED", 2: "UNKNOWN", 3: "READ_ERROR"}
+
+
+def _member_name_for_hex(member_id_hex: str) -> tuple[str, str]:
+    """raw_messages.member_id is stored as an 8-char hex string (see
+    BinaryMessage.member_id_hex in master_server.py). Returns
+    (display_name, decimal_id_str), falling back to '?' for either half
+    if member_id_hex is missing or not valid hex."""
+    try:
+        mid = int(member_id_hex, 16)
+    except (TypeError, ValueError):
+        return "?", "?"
+    user = _find_user(str(mid))
+    if user:
+        name = f"{user.get('first_name','')} {user.get('last_name','')}".strip()
+        return name or f"Member {mid}", str(mid)
+    return f"Member {mid}", str(mid)
+
+
+def _override_flags_str(override: int) -> str:
+    flags = []
+    if override & 0x01: flags.append("SYS-OVERRIDE")
+    if override & 0x02: flags.append("E-STOP")
+    if override & 0x04: flags.append("MAINT")
+    if override & 0x08: flags.append("TRAIN")
+    if override & 0x10: flags.append("BLAST-GATE")
+    if override & 0x40: flags.append("WDT-FAULT")
+    return " | ".join(flags) if flags else "—"
+
+
+def get_recent_raw_messages(limit=20):
+    """
+    Return the most recent `limit` messages master_server.py's woodshop-tcp
+    listener received from machine controllers on port 35487, newest first.
+    Every message it receives is logged to the raw_messages table (see
+    Database.log_raw_message() in master_server.py) before any auth/session
+    processing, so this is a straight wire-level record, independent of the
+    access_log.csv / sessions table. Returns [] if the DB or table isn't
+    there yet (e.g. master_server.py has not started).
+    """
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT member_id, machine_number, event_type, auth_status, "
+            "duration, current_raw, connect_time, override, received_at, message_hex "
+            "FROM raw_messages ORDER BY id DESC LIMIT ?",
+            (limit,)
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        return rows
+    except sqlite3.Error:
+        return []
+
+
 def _permitted_machine_names(perm_str, machines):
     """Names of machines a snapshotted permission string grants access to."""
     bits = _perms_to_list(perm_str)
@@ -2016,6 +2076,14 @@ DIAG_PAGE = """<!doctype html><html><head><title>Diagnostics – Woodshop</title
       </div>
     </details>
   </div>
+  <div class="card">
+    <h2>Last 20 Machine Messages (port 35487)</h2>
+    <p style="font-size:.8rem;color:var(--muted);margin-bottom:.5rem">
+      Every message master_server.py receives from a machine controller over
+      TCP port 35487, newest first — the raw wire-level record, before any
+      authorization check. Auto-refreshes every 60s.</p>
+    {raw_msg_table}
+  </div>
 </div>
 <script>setTimeout(()=>location.reload(),60000);</script>
 </body></html>"""
@@ -2153,10 +2221,47 @@ def admin_diag():
     else:
         table = '<p class="empty">No diagnostic reports received yet.</p>'
 
+    raw_msgs = get_recent_raw_messages(20)
+    if raw_msgs:
+        def _raw_row(member_id, machine_number, event_type, auth_status,
+                     duration, current_raw, connect_time, override,
+                     received_at, message_hex):
+            name, dec_id = _member_name_for_hex(member_id)
+            return (
+                "<tr>"
+                f"<td style='white-space:nowrap'>{received_at}</td>"
+                f"<td>{machine_number} "
+                f"<span style='color:var(--muted);font-size:.75rem'>"
+                f"({mnames.get(str(machine_number), '?')})</span></td>"
+                f"<td>{name} "
+                f"<span style='color:var(--muted);font-size:.75rem'>({dec_id})</span></td>"
+                f"<td><span class='badge {'badge-in' if event_type == 0 else 'badge-out'}'>"
+                f"{_RAW_EVENT_LABELS.get(event_type, event_type)}</span></td>"
+                f"<td>{_RAW_AUTH_LABELS.get(auth_status, auth_status)}</td>"
+                f"<td style='text-align:right'>{duration}</td>"
+                f"<td style='text-align:right'>{current_raw * 0.001:.2f} A</td>"
+                f"<td style='text-align:right'>{connect_time}</td>"
+                f"<td style='font-size:.8rem'>{_override_flags_str(override)}</td>"
+                f"<td style='font-size:.75rem;color:var(--muted)'>{message_hex}</td>"
+                "</tr>"
+            )
+        raw_rows_html = "".join(_raw_row(*row) for row in raw_msgs)
+        raw_msg_table = f"""<div style="overflow-x:auto"><table>
+          <thead><tr>
+            <th>Received</th><th>Machine</th><th>Member</th><th>Event</th>
+            <th>Auth</th><th style='text-align:right'>Duration (s)</th>
+            <th style='text-align:right'>Current</th>
+            <th style='text-align:right'>Connect Time (s)</th>
+            <th>Flags</th><th>Raw (hex)</th>
+          </tr></thead>
+          <tbody>{raw_rows_html}</tbody></table></div>"""
+    else:
+        raw_msg_table = '<p class="empty">No machine messages received yet.</p>'
+
     return DIAG_PAGE.format(
         style=COMMON_STYLE, nav=NAV_AUTH.format(app_version=__version__),
         status_table=status_table, table=table, count=len(reports),
-        legend=legend_html
+        legend=legend_html, raw_msg_table=raw_msg_table
     )
 
 
