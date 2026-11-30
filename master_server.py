@@ -480,11 +480,21 @@ class BinaryMessage:
                    starts=starts, stops=stops)
 
     def to_bytes(self):
+        """
+        Re-pack this message back into the 16-byte wire format. NOTE: the
+        last two bytes on the wire are starts/stops (see from_bytes()),
+        NOT event_type/auth_status -- those two are computed in Python,
+        never read from or written to the wire. This existed with
+        event_type/auth_status in those slots for a while and was unused
+        except by log_raw_message(), which has since been changed to log
+        the literal bytes the socket received instead of calling this, so
+        that a bug here can no longer make "raw hex" diagnostics lie.
+        """
         return struct.pack(self.FORMAT,
                            self.machine_number, self.member_id,
                            self.duration, self.current_raw,
                            self.connect_time, self.override,
-                           self.event_type, self.auth_status)
+                           self.starts, self.stops)
 
     @staticmethod
     def create_response(machine_number, member_id, status_code, update_available=False):
@@ -687,7 +697,13 @@ class Database:
             return False
         return permissions[idx] == '1'
 
-    def log_raw_message(self, msg):
+    def log_raw_message(self, msg, raw_hex):
+        """
+        raw_hex: hex of the literal bytes received on the socket for this
+        message (see handle_client()) -- stored as-is, NOT re-encoded from
+        the parsed msg, so the Diagnostics "raw hex" view always matches
+        what the controller actually sent, byte for byte.
+        """
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cursor.execute('''
@@ -697,7 +713,7 @@ class Database:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (msg.member_id_hex, msg.machine_number, msg.event_type, msg.auth_status,
               msg.duration, msg.current_raw, msg.connect_time, msg.override,
-              msg.to_bytes().hex()))
+              raw_hex))
         conn.commit()
         conn.close()
 
@@ -982,7 +998,7 @@ class WoodshopServer:
                 msg = BinaryMessage.from_bytes(data)
                 logger.info(f"From {client_address[0]}: {msg}")
                 yel_flasher.trigger()
-                status_code = self.process_message(msg)
+                status_code = self.process_message(msg, data)
                 response = BinaryMessage.create_response(
                     msg.machine_number, msg.member_id, status_code,
                     update_available=UPDATE_AVAILABLE)
@@ -1006,8 +1022,8 @@ class WoodshopServer:
         finally:
             client_socket.close()
 
-    def process_message(self, msg):
-        self.database.log_raw_message(msg)
+    def process_message(self, msg, raw_bytes):
+        self.database.log_raw_message(msg, raw_bytes.hex())
         logger.info(f"process_message: event_type={msg.event_type} "
                     f"machine={msg.machine_number} member={msg.member_id} "
                     f"duration={msg.duration} connect={msg.connect_time} "
