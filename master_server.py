@@ -566,6 +566,19 @@ class Database:
         ''')
 
         cursor.execute('''
+            CREATE TABLE IF NOT EXISTS kiosk_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                msg_type INTEGER,
+                member_id INTEGER,
+                first_name TEXT,
+                last_name TEXT,
+                msg_timestamp INTEGER,
+                received_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                message_hex TEXT
+            )
+        ''')
+
+        cursor.execute('''
             CREATE TABLE IF NOT EXISTS machines (
                 machine_number INTEGER PRIMARY KEY,
                 current_member_id TEXT,
@@ -714,6 +727,24 @@ class Database:
         ''', (msg.member_id_hex, msg.machine_number, msg.event_type, msg.auth_status,
               msg.duration, msg.current_raw, msg.connect_time, msg.override,
               raw_hex))
+        conn.commit()
+        conn.close()
+
+    def log_kiosk_message(self, msg_type, member_id, first_name, last_name,
+                          msg_timestamp, raw_hex):
+        """
+        raw_hex: hex of the literal 45 bytes received on the socket from
+        Login's kiosk (port 45432) for this LOGIN/LOGOUT message -- stored
+        as-is so the Diagnostics "raw hex" view always matches what the
+        kiosk actually sent, byte for byte.
+        """
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO kiosk_messages
+            (msg_type, member_id, first_name, last_name, msg_timestamp, message_hex)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (msg_type, member_id, first_name, last_name, msg_timestamp, raw_hex))
         conn.commit()
         conn.close()
 
@@ -1208,6 +1239,9 @@ class LoginListener:
             logger.error(f"Login listener: bad timestamp {ts_epoch!r} from "
                          f"{client_address} -- using Server's local time instead")
             login_time = datetime.now()
+
+        self.database.log_kiosk_message(msg_type, member_id, first_name, last_name,
+                                         ts_epoch, data.hex())
 
         if msg_type == self.TYPE_LOGIN:
             ensure_member(member_id, first_name, last_name)

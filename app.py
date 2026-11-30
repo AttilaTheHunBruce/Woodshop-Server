@@ -484,6 +484,53 @@ def _format_raw_hex(message_hex: str) -> str:
     return " ".join(g for g in groups if g)
 
 
+# Kiosk login/logout wire message (master_server.py LoginListener, port
+# 45432), struct format '>BQI16s16s', 45 bytes: msgType(1), timestamp(8),
+# memberID(4), firstName(16), lastName(16).
+_KIOSK_TYPE_LABELS = {0: "LOGIN", 1: "LOGOUT"}
+
+
+def _format_kiosk_hex(message_hex: str) -> str:
+    """Space-separate msgType/timestamp/memberID, then break to a new line
+    before firstName/lastName, so the hex dump reads as the wire fields
+    instead of one unbroken 90-char string."""
+    pos = 0
+    groups = []
+    for n_bytes in (1, 8, 4):
+        groups.append(message_hex[pos:pos + n_bytes * 2])
+        pos += n_bytes * 2
+    head = " ".join(g for g in groups if g)
+    first_hex = message_hex[pos:pos + 32]
+    pos += 32
+    last_hex = message_hex[pos:pos + 32]
+    pos += 32
+    tail = " ".join(g for g in (first_hex, last_hex) if g)
+    rest = message_hex[pos:]
+    html = f"{head}<br>{tail}" if tail else head
+    return html + (f" {rest}" if rest else "")
+
+
+def get_recent_kiosk_messages(limit=20):
+    """
+    Return the most recent `limit` login/logout messages master_server.py's
+    LoginListener received from the kiosk on port 45432, newest first.
+    """
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT msg_type, member_id, first_name, last_name, "
+            "msg_timestamp, received_at, message_hex "
+            "FROM kiosk_messages ORDER BY id DESC LIMIT ?",
+            (limit,)
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        return rows
+    except sqlite3.Error:
+        return []
+
+
 def get_recent_raw_messages(limit=20):
     """
     Return the most recent `limit` messages master_server.py's woodshop-tcp
@@ -2131,6 +2178,14 @@ DIAG_PAGE = """<!doctype html><html><head><title>Diagnostics – Woodshop</title
       authorization check. Auto-refreshes every 60s.</p>
     {raw_msg_table}
   </div>
+  <div class="card">
+    <h2>Last 20 Kiosk Messages (port 45432)</h2>
+    <p style="font-size:.8rem;color:var(--muted);margin-bottom:.5rem">
+      Every LOGIN/LOGOUT message master_server.py receives from Lee's login
+      kiosk over TCP port 45432, newest first — the raw wire-level record.
+      Auto-refreshes every 60s.</p>
+    {kiosk_msg_table}
+  </div>
 </div>
 <script>setTimeout(()=>location.reload(),60000);</script>
 </body></html>"""
@@ -2307,10 +2362,41 @@ def admin_diag():
     else:
         raw_msg_table = '<p class="empty">No machine messages received yet.</p>'
 
+    kiosk_msgs = get_recent_kiosk_messages(20)
+    if kiosk_msgs:
+        def _kiosk_row(msg_type, member_id, first_name, last_name,
+                        msg_timestamp, received_at, message_hex):
+            try:
+                ts_str = datetime.fromtimestamp(msg_timestamp).strftime('%Y-%m-%d %H:%M:%S')
+            except (ValueError, OSError, OverflowError, TypeError):
+                ts_str = str(msg_timestamp)
+            return (
+                "<tr>"
+                f"<td style='white-space:nowrap'>{received_at}</td>"
+                f"<td style='font-family:monospace;font-size:.85rem;"
+                f"word-break:break-all;min-width:9em'>"
+                f"{_format_kiosk_hex(message_hex)}</td>"
+                f"<td><span class='badge {'badge-in' if msg_type == 0 else 'badge-out'}'>"
+                f"{_KIOSK_TYPE_LABELS.get(msg_type, msg_type)}</span></td>"
+                f"<td>{first_name} {last_name} <strong>({member_id})</strong></td>"
+                f"<td style='white-space:nowrap'>{ts_str}</td>"
+                "</tr>"
+            )
+        kiosk_rows_html = "".join(_kiosk_row(*row) for row in kiosk_msgs)
+        kiosk_msg_table = f"""<div style="overflow-x:auto"><table>
+          <thead><tr>
+            <th>Received</th><th>Raw (hex)</th><th>Type</th><th>Member</th>
+            <th>Message Timestamp</th>
+          </tr></thead>
+          <tbody>{kiosk_rows_html}</tbody></table></div>"""
+    else:
+        kiosk_msg_table = '<p class="empty">No kiosk messages received yet.</p>'
+
     return DIAG_PAGE.format(
         style=COMMON_STYLE, nav=NAV_AUTH.format(app_version=__version__),
         status_table=status_table, table=table, count=len(reports),
-        legend=legend_html, raw_msg_table=raw_msg_table
+        legend=legend_html, raw_msg_table=raw_msg_table,
+        kiosk_msg_table=kiosk_msg_table
     )
 
 
