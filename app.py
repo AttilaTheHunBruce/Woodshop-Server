@@ -2257,6 +2257,8 @@ def admin_diag():
             return (
                 "<tr>"
                 f"<td style='white-space:nowrap'>{received_at}</td>"
+                f"<td style='font-family:monospace;font-size:.85rem;white-space:nowrap'>"
+                f"{message_hex}</td>"
                 f"<td>{machine_number} "
                 f"<span style='color:var(--muted);font-size:.75rem'>"
                 f"({mnames.get(str(machine_number), '?')})</span></td>"
@@ -2269,17 +2271,17 @@ def admin_diag():
                 f"<td style='text-align:right'>{current_raw * 0.001:.2f} A</td>"
                 f"<td style='text-align:right'>{connect_time}</td>"
                 f"<td style='font-size:.8rem'>{_override_flags_str(override)}</td>"
-                f"<td style='font-size:.75rem;color:var(--muted)'>{message_hex}</td>"
                 "</tr>"
             )
         raw_rows_html = "".join(_raw_row(*row) for row in raw_msgs)
         raw_msg_table = f"""<div style="overflow-x:auto"><table>
           <thead><tr>
-            <th>Received</th><th>Machine</th><th>Member</th><th>Event</th>
+            <th>Received</th><th>Raw (hex)</th><th>Machine</th><th>Member</th>
+            <th>Event</th>
             <th>Auth</th><th style='text-align:right'>Duration (s)</th>
             <th style='text-align:right'>Current</th>
             <th style='text-align:right'>Connect Time (s)</th>
-            <th>Flags</th><th>Raw (hex)</th>
+            <th>Flags</th>
           </tr></thead>
           <tbody>{raw_rows_html}</tbody></table></div>"""
     else:
