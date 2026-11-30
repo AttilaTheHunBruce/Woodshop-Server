@@ -464,6 +464,26 @@ def _override_flags_str(override: int) -> str:
     return " | ".join(flags) if flags else "—"
 
 
+# Machine-controller wire message (master_server.py BinaryMessage, port
+# 35487), struct format '>BIHHIBBB', 16 bytes: machine_number(1),
+# member_id(4), duration(2), current_raw(2), connect_time(4), override(1),
+# starts(1), stops(1).
+_RAW_MSG_FIELD_BYTES = [1, 4, 2, 2, 4, 1, 1, 1]
+
+
+def _format_raw_hex(message_hex: str) -> str:
+    """Insert a space between each wire field of a raw machine message's
+    hex dump, so it reads as machine_number member_id duration current_raw
+    connect_time override starts stops instead of one unbroken string."""
+    groups = []
+    pos = 0
+    for n_bytes in _RAW_MSG_FIELD_BYTES:
+        groups.append(message_hex[pos:pos + n_bytes * 2])
+        pos += n_bytes * 2
+    groups.append(message_hex[pos:])  # any leftover (shouldn't normally happen)
+    return " ".join(g for g in groups if g)
+
+
 def get_recent_raw_messages(limit=20):
     """
     Return the most recent `limit` messages master_server.py's woodshop-tcp
@@ -2258,7 +2278,8 @@ def admin_diag():
                 "<tr>"
                 f"<td style='white-space:nowrap'>{received_at}</td>"
                 f"<td style='font-family:monospace;font-size:.85rem;"
-                f"word-break:break-all;min-width:9em'>{message_hex}</td>"
+                f"word-break:break-all;min-width:9em'>"
+                f"{_format_raw_hex(message_hex)}</td>"
                 f"<td>{machine_number} "
                 f"<span style='color:var(--muted);font-size:.75rem'>"
                 f"({mnames.get(str(machine_number), '?')})</span></td>"
