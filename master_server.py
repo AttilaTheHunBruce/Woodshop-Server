@@ -1138,33 +1138,42 @@ class LoginListener:
     """
     TCP listener for Login's (Lee's Pi) login/logout messages, port 45432.
 
-    Fixed 45-byte binary message, big-endian multi-byte fields, one
-    connection per message (confirmed with Lee Robertshaw 8/19/2026 --
-    see BruceTestSender.py, the reference test sender for this format):
-        messageType : 1 byte   uint8   (0 = login, 1 = logout)
-        timestamp   : 8 bytes  uint64 big-endian, Unix epoch (UTC)
-        memberID    : 4 bytes  uint32 big-endian (matches the same
+    Fixed 52-byte message, one connection per message. Per
+    KioskMA_MessageSpec_v2.docx (Lee Robertshaw + Bruce Raymond, revised
+    2026-11-30 to match what the kiosk actually sends -- see
+    Utils/BruceTestSender.py and Utils/BruceTestSender_esp32.py, the
+    reference test senders for this format):
+        messageType : 1 byte    uint8              (0 = login, 1 = logout)
+        timestamp   : 15 bytes  ASCII, no terminator, "YYYYMMDD HHMMSS" --
+                                 kiosk's LOCAL time (US Eastern, follows
+                                 daylight saving), NOT a binary epoch and
+                                 NOT UTC
+        memberID    : 4 bytes   uint32 big-endian (matches the same
                                  memberID space used elsewhere, e.g. the
                                  sample users seeded in app.py: 1001-1003)
-        firstName   : 16 bytes ASCII, null-padded
-        lastName    : 16 bytes ASCII, null-padded
+        firstName   : 16 bytes  ASCII, null-padded
+        lastName    : 16 bytes  ASCII, null-padded
 
-    (Supersedes an earlier 52-byte ASCII draft format -- Lee's actual
-    kiosk sends the binary format above.)
+    (Supersedes the original 45-byte binary-timestamp spec of 8/19/2026.
+    The kiosk has actually sent this 52-byte ASCII-timestamp format since
+    Aug 2026 -- the 45-byte spec just didn't match what it really put on
+    the wire. The 15-byte ASCII timestamp means every field after it sits
+    7 bytes later than the old spec assumed.)
 
     Every message is assumed to be for a valid member (Login only sends
     messages for members it has approved). A login for a member not yet in
     users.json adds that member with full access to all 128 machines.
 
     A login message inserts/replaces a row in active_members, with
-    login_time set directly from the message's own timestamp (not from
-    Server's clock) and permissions looked up fresh from the reduced
-    member file at that moment. A logout message deletes the row. No
-    clock-sync/SyncedClock step -- Server doesn't need one for this.
+    login_time set directly from the message's own timestamp (parsed as
+    the kiosk's local time, not Server's clock) and permissions looked up
+    fresh from the reduced member file at that moment. A logout message
+    deletes the row. No clock-sync/SyncedClock step -- Server doesn't need
+    one for this.
     """
 
-    MSG_SIZE = 45
-    FORMAT = '>BQI16s16s'
+    MSG_SIZE = 52
+    FORMAT = '>B15sI16s16s'
     TYPE_LOGIN  = 0
     TYPE_LOGOUT = 1
 
@@ -1224,7 +1233,7 @@ class LoginListener:
 
     def process_message(self, data, client_address):
         try:
-            msg_type, ts_epoch, member_id, first_raw, last_raw = struct.unpack(self.FORMAT, data)
+            msg_type, ts_raw, member_id, first_raw, last_raw = struct.unpack(self.FORMAT, data)
         except struct.error as e:
             logger.error(f"Login listener: malformed {self.MSG_SIZE}-byte message from "
                          f"{client_address}: {e}")
@@ -1233,12 +1242,17 @@ class LoginListener:
         first_name = first_raw.split(b'\x00', 1)[0].decode('ascii', errors='replace').strip()
         last_name  = last_raw.split(b'\x00', 1)[0].decode('ascii', errors='replace').strip()
 
+        ts_str = ts_raw.decode('ascii', errors='replace')
         try:
-            login_time = datetime.fromtimestamp(ts_epoch)
-        except (ValueError, OSError, OverflowError):
-            logger.error(f"Login listener: bad timestamp {ts_epoch!r} from "
+            # "YYYYMMDD HHMMSS", kiosk's own local (Eastern) time -- not UTC,
+            # not a binary epoch. Taken as-is for login_time since Server
+            # runs in the same local timezone as the kiosk.
+            login_time = datetime.strptime(ts_str, '%Y%m%d %H%M%S')
+        except ValueError:
+            logger.error(f"Login listener: bad timestamp {ts_str!r} from "
                          f"{client_address} -- using Server's local time instead")
             login_time = datetime.now()
+        ts_epoch = int(login_time.timestamp())
 
         self.database.log_kiosk_message(msg_type, member_id, first_name, last_name,
                                          ts_epoch, data.hex())

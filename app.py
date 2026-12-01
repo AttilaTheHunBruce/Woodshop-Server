@@ -485,18 +485,19 @@ def _format_raw_hex(message_hex: str) -> str:
 
 
 # Kiosk login/logout wire message (master_server.py LoginListener, port
-# 45432), struct format '>BQI16s16s', 45 bytes: msgType(1), timestamp(8),
-# memberID(4), firstName(16), lastName(16).
+# 45432), struct format '>B15sI16s16s', 52 bytes: msgType(1),
+# timestamp(15, ASCII "YYYYMMDD HHMMSS" local time), memberID(4),
+# firstName(16), lastName(16). Per KioskMA_MessageSpec_v2.docx.
 _KIOSK_TYPE_LABELS = {0: "LOGIN", 1: "LOGOUT"}
 
 
 def _format_kiosk_hex(message_hex: str) -> str:
     """Space-separate msgType/timestamp/memberID, then break to a new line
     before firstName/lastName, so the hex dump reads as the wire fields
-    instead of one unbroken 90-char string."""
+    instead of one unbroken 104-char string."""
     pos = 0
     groups = []
-    for n_bytes in (1, 8, 4):
+    for n_bytes in (1, 15, 4):
         groups.append(message_hex[pos:pos + n_bytes * 2])
         pos += n_bytes * 2
     head = " ".join(g for g in groups if g)
